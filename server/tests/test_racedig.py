@@ -174,13 +174,26 @@ class BridgeEndTest(unittest.TestCase):
         line = np.array([[0.0, 0.0], [200.0, 0.0]])
         at_bridge = lambda pts: dnp_hypot(np.asarray(pts, np.float64)) <= grading.APPROACH_TOUCH_M
         sagged = grading.raceway_surface(FRAME, _opening, line, 7.0)[3][:, 7]
-        zs = grading.raceway_surface(FRAME, _opening, line, 7.0, onto=at_bridge)[3][:, 7]
         self.assertLess(float(sagged[0]), 8.5)
-        self.assertLess(float(np.max(np.abs(zs - 10.0))), 0.1)
-        # (a continuation running onto the bridge a few metres on: a short piece of the track between them)
-        zs = grading.raceway_surface(FRAME, _opening, line + [4.0, 0.0],
-                                     7.0, onto=at_bridge)[3][:, 7]
-        self.assertLess(float(np.max(np.abs(zs - 10.0))), 0.1)
+        got, _st, _offs, zs = grading.raceway_surface(FRAME, _opening, line, 7.0, onto=at_bridge)
+        on = got[:, 0] >= 0.0
+        self.assertLess(float(np.max(np.abs(zs[on, 7] - 10.0))), 0.1)
+        # (under the deck its band runs on, falling away as a graded road's ground past its abutment: no terrain cell
+        # across the end takes a corner in the opening)
+        under = -got[~on, 0]
+        self.assertGreaterEqual(float(under.max()), grading.RACEWAY_UNDER_M)
+        np.testing.assert_allclose(zs[~on, 7], zs[on, 7][0] - grading.ABUT_UNDER_GRADE * under)
+        # (a continuation running onto the bridge a few metres on: a short piece of the track between them, its own
+        # end on the bridge's runs on)
+        got, _st, _offs, zs = grading.raceway_surface(FRAME, _opening, line + [4.0, 0.0], 7.0, onto=at_bridge)
+        self.assertEqual(float(got[0, 0]), 4.0)
+        self.assertLess(float(np.max(np.abs(zs[:, 7] - 10.0))), 0.1)
+
+    def test_the_band_runs_on_under_the_deck(self):
+        import grading
+        line = np.array([[0.0, 0.0], [200.0, 0.0]])
+        np.testing.assert_allclose(grading.under_deck(line, (True, False)), [[-grading.RACEWAY_UNDER_M, 0.0], [200.0, 0.0]])
+        np.testing.assert_allclose(grading.under_deck(line, (False, False)), line)
 
 
 def dnp_hypot(p):

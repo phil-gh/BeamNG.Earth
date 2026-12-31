@@ -590,6 +590,12 @@ RACEWAY_SIGMA_M = float(os.environ.get("BNE_RACEWAY_SIGMA", "10.0"))
 RACEWAY_STEP_M = 2.0
 RACEWAY_ACROSS_M = 1.0
 RACEWAY_EXTEND = 3.0
+RACEWAY_UNDER_M = 3.0       # m a raceway's band runs on under the deck past an end at a bridge's end (under_deck), its
+                            # surface falling at ABUT_UNDER_GRADE from the end's, as a graded road's ground does past its
+                            # abutment (gradebins abut_under): the band ending at the deck's end, the terrain cells across
+                            # it took corners in the elevation's opening under the deck, a seam of holes across the track
+                            # (0.5 m deep at the Nordschleife's Döttinger Höhe, 1.6 m at T13). A cell's diagonal at the
+                            # coarse 2 m ground; well short of a road under the bridge
 # BNE_RACEWAY_DIG (Grader._raceway_lines): the raceways within this of a point can shape its ground (on its band, or
 # the band it joins within racedig.JOIN_BLEND_M: two half widths of up to 25 m and the blend) ...
 RACEWAY_REACH_M = 70.0
@@ -988,12 +994,12 @@ def raceway_surface(frame, elev, xy, hw, sigma=None, onto=None):
         t0, t1 = unit(line[0] - line[1]), unit(line[-1] - line[-2])
         d = step * np.arange(1, m + 1)[:, None]
         head, tail = (line[0] + t0 * d)[::-1], line[-1] + t1 * d
-    held = [False, False]
+    held, under = [False, False], [False, False]
     if onto is not None:
         for e_, (end, ext) in enumerate(((line[0], head[::-1]), (line[-1], tail))):
             at = np.flatnonzero(np.asarray(onto(np.vstack([end[None, :], ext])), bool))
             if len(at):                     # (the continuation up to its first point at the bridge's end)
-                held[e_] = True
+                held[e_], under[e_] = True, bool(at[0] == 0)
                 ext = ext[:at[0]]
                 head, tail = (ext[::-1], tail) if e_ == 0 else (head, ext)
     full = np.concatenate([head, line, tail])
@@ -1011,8 +1017,33 @@ def raceway_surface(frame, elev, xy, hw, sigma=None, onto=None):
         for at_end in (False, True):
             if held[int(at_end)]:
                 z[:, j] = fill_abutment(z[:, j], at_end, step)
-    zs = np.stack([smooth_profile(z[:, j], step, sigma) for j in range(nt)], axis=1)
-    return line, np.arange(k) * step, offs, zs[len(head):len(head) + k]
+    zs = np.stack([smooth_profile(z[:, j], step, sigma) for j in range(nt)], axis=1)[len(head):len(head) + k]
+    # (an end at a bridge's end runs on under its deck, falling away: under_deck, the band's line as _on_kept reads it)
+    r = int(math.ceil(RACEWAY_UNDER_M / step))
+    d = step * np.arange(1, r + 1)
+    if under[0]:
+        t0 = (line[0] - line[1]) / max(math.hypot(*(line[0] - line[1])), 1e-9)
+        line = np.concatenate([(line[0] + t0 * d[:, None])[::-1], line])
+        zs = np.concatenate([(zs[0][None, :] - ABUT_UNDER_GRADE * d[:, None])[::-1], zs])
+    if under[1]:
+        t1 = (line[-1] - line[-2]) / max(math.hypot(*(line[-1] - line[-2])), 1e-9)
+        line = np.concatenate([line, line[-1] + t1 * d[:, None]])
+        zs = np.concatenate([zs, zs[-1][None, :] - ABUT_UNDER_GRADE * d[:, None]])
+    return line, np.arange(len(line)) * step, offs, zs
+
+
+def under_deck(xy, at):
+    """Line xy ((k, 2+); its xy, a copy) with each end at a bridge's end (at: start, end) moved RACEWAY_UNDER_M further
+    out along its end segment: a raceway's band under the deck there (raceway_surface's run-on)."""
+    p = np.array(np.asarray(xy, np.float64)[:, :2], copy=True)
+    if len(p) < 2:
+        return p
+    for e_, (i, j) in enumerate(((0, 1), (-1, -2))):
+        v = p[i] - p[j]
+        lv = float(dnp.hypot(v[0], v[1]))
+        if at[e_] and lv > 1e-9:
+            p[i] = p[i] + v * (RACEWAY_UNDER_M / lv)
+    return p
 
 
 def raceway_ground(e, n, base, zones, margin=None, joins=None, blend=0.0):
@@ -9613,6 +9644,10 @@ class _Planner:
             zones = _Planner._zones_of(self, self.keeps, keys)
         if not zones or not len(e):
             return None
+        zones = _zones_near(zones, np.asarray(e, np.float64), np.asarray(n, np.float64), RACEWAY_UNDER_M)
+        if RACEWAY_SMOOTH_ON:           # (its band under a deck at a bridge's end: under_deck, raceway_surface)
+            zones = [(under_deck(xy, [bool(self._onto_bridge(np.asarray(xy, np.float64)[[i], :2])[0]) for i in (0, -1)]),
+                      hw) for xy, hw in zones]
         return _over_lines(e, n, zones, 0.0)
 
     def _over_tunnels(self, e, n, keys=None):
