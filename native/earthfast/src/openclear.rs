@@ -225,8 +225,14 @@ fn line_box<const W: usize>(line: &[[f64; W]], r: f64) -> Box4 {
     })
 }
 
+/// m past a segment's ends a point is still taken by it (and past keep_in): a point on a vertex is on the line, up to
+/// rounding. Strictly inside, none was: a raceway bridge's abutment, read on the node its band's line ends or forks at,
+/// read the ground off the band, the dip of the road under the bridge (2.5 m under the Nordschleife at its deck's end).
+const ON_VERTEX_M: f64 = 1e-6;
+
 /// mask: the points (e, n) over the line xy within hw of it, along it from keep_in inside its ends (points in mask
-/// already stay). A point is in when any segment takes it: the same mask in any order. Pure.
+/// already stay), its vertices included (ON_VERTEX_M). A point is in when any segment takes it: the same mask in any
+/// order. Pure.
 pub fn over_line(mask: &mut [bool], e: &[f64], n: &[f64], xy: &[[f64; 2]], hw: f64, keep_in: f64) {
     if xy.len() < 2 {
         return;
@@ -249,11 +255,12 @@ pub fn over_line(mask: &mut [bool], e: &[f64], n: &[f64], xy: &[[f64; 2]], hw: f
                 return;
             }
             let t = ((x - a[0]) * d[0] + (y - a[1]) * d[1]) / l2;
-            if !(t > 0.0 && t < 1.0) {
+            let past = ON_VERTEX_M / len;
+            if !(t >= -past && t <= 1.0 + past) {
                 return;
             }
             let s = from + t * len;
-            if !(s > keep_in && s < total - keep_in) {
+            if !(s >= keep_in - ON_VERTEX_M && s <= total - keep_in + ON_VERTEX_M) {
                 return;
             }
             mask[i] = ((x - a[0]) * d[1] - (y - a[1]) * d[0]).abs() / len <= hw;
@@ -543,7 +550,9 @@ mod tests {
                 let t = ((e[i] - a[0]) * dx + (n[i] - a[1]) * dy) / l2;
                 let s = sj[j - 1] + t * l2.sqrt();
                 let off = ((e[i] - a[0]) * dy - (n[i] - a[1]) * dx).abs() / l2.sqrt();
-                mask[i] |= boxed && t > 0.0 && t < 1.0 && s > keep_in && s < sj[xy.len() - 1] - keep_in && off <= hw;
+                let past = ON_VERTEX_M / l2.sqrt();
+                mask[i] |= boxed && t >= -past && t <= 1.0 + past && s >= keep_in - ON_VERTEX_M
+                    && s <= sj[xy.len() - 1] - keep_in + ON_VERTEX_M && off <= hw;
             }
         }
     }
@@ -573,6 +582,21 @@ mod tests {
                 (floor[i], foot[i]) = (b.1, b.2);
             }
         }
+    }
+
+    /// A point on a vertex is on the line: its ends (an abutment read on the node a raceway's band ends at) and a bend
+    /// (a deck's end on the node another road forks off at), up to rounding; past an end, and keep_in, it is not.
+    #[test]
+    fn a_point_on_a_vertex_is_over_the_line() {
+        let xy = [[-200.0, 0.0], [0.0, 0.0], [150.0, 150.0]];
+        let end = [150.0 + 1e-9, 150.0 - 1e-9];
+        let (e, n) = ([-200.0, 0.0, end[0], -200.6, 0.0, -199.0], [0.0, 0.0, end[1], 0.0, -6.5, 0.0]);
+        let mut mask = [false; 6];
+        over_line(&mut mask, &e, &n, &xy, 6.0, 0.0);
+        assert_eq!(mask, [true, true, true, false, false, true]);
+        let mut mask = [false; 6];
+        over_line(&mut mask, &e, &n, &xy, 6.0, 1.0);
+        assert_eq!(mask, [false, true, false, false, false, true]);
     }
 
     #[test]

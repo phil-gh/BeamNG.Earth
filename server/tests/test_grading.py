@@ -1642,6 +1642,18 @@ class QueryCellsZonesTest(unittest.TestCase):
         g.keeps[self.mine] = [(self.line.copy(), 6.0)]
         self.assertGreater(float(np.abs(self.heights(g, base) - base).max()), 0.1, "its own cell's raceway smooths")
 
+    def test_an_ungraded_roads_band_takes_its_vertices(self):
+        # a raceway bridge's abutment is its deck's end, sampled on the node its band's line ends (or forks) at: off
+        # the band there, it read the dip of the road under the bridge, 2.5 m under the track (the Nordschleife's
+        # bridges; earthfast over_line)
+        g = self.planner([], lambda la, lo: np.zeros(np.shape(la)))
+        g.keeps[self.mine] = [(self.line.copy(), 6.0)]
+        e = np.array([-200.0, float(self.line[1, 0]), 200.0, 199.0, -200.6, 200.6])
+        n = np.array([0.0, float(self.line[1, 1]), 0.0, 0.0, 0.0, 0.0])
+        got = g._on_kept(e, n, [self.mine])
+        np.testing.assert_array_equal(got, [True, True, True, True, False, False],
+                                      "its end points and its bend on the band, nothing past its ends")
+
 
 class WallHeightTest(unittest.TestCase):
     def test_city_concrete_walls_full_height(self):
