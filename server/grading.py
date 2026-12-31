@@ -962,9 +962,15 @@ def resample(xy, step):
     return fast._ef.resample(np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(step))
 
 
-def raceway_surface(frame, elev, xy, hw, sigma=None):
+def raceway_surface(frame, elev, xy, hw, sigma=None, onto=None):
     """(line (k, 2) every RACEWAY_STEP_M, its stations (k,), offsets across (nt,), surface (k, nt) m) of one raceway
-    segment xy (half width hw, its margin in): RACEWAY_* above. None for a line under 2 points."""
+    segment xy (half width hw, its margin in): RACEWAY_* above. onto (points (n, 2) -> (n,) bool: which are at a
+    bridge's end; _Planner._abut_ends): where the line, or its continuation past an end, reaches a bridge, the
+    continuation stops there and the ground leading onto the bridge is filled as a graded road's is (fill_between,
+    fill_abutment): the elevation has an opening where its bridges were taken out, and nothing grades a raceway's
+    approach, so the surface smoothed across it sagged into both ends of a level bridge (1.7 m at 13 % at the
+    Nordschleife's Döttinger Höhe) and its deck, held on that surface (BridgeProfiles), with it. None for a line under
+    2 points."""
     sigma = RACEWAY_SIGMA_M if sigma is None else float(sigma)
     xy = np.asarray(xy, np.float64)[:, :2]
     line, st = resample(xy, RACEWAY_STEP_M)
@@ -982,6 +988,14 @@ def raceway_surface(frame, elev, xy, hw, sigma=None):
         t0, t1 = unit(line[0] - line[1]), unit(line[-1] - line[-2])
         d = step * np.arange(1, m + 1)[:, None]
         head, tail = (line[0] + t0 * d)[::-1], line[-1] + t1 * d
+    held = [False, False]
+    if onto is not None:
+        for e_, (end, ext) in enumerate(((line[0], head[::-1]), (line[-1], tail))):
+            at = np.flatnonzero(np.asarray(onto(np.vstack([end[None, :], ext])), bool))
+            if len(at):                     # (the continuation up to its first point at the bridge's end)
+                held[e_] = True
+                ext = ext[:at[0]]
+                head, tail = (ext[::-1], tail) if e_ == 0 else (head, ext)
     full = np.concatenate([head, line, tail])
     tan = np.gradient(full, axis=0)
     tan /= np.maximum(dnp.hypot(tan[:, 0], tan[:, 1]), 1e-9)[:, None]
@@ -991,6 +1005,12 @@ def raceway_surface(frame, elev, xy, hw, sigma=None):
     pts = full[:, None, :] + offs[None, :, None] * nor[:, None, :]
     la, lo, _ = frame.enu_to_geodetic(pts[..., 0].ravel(), pts[..., 1].ravel(), 0.0)
     z = np.asarray(elev(la, lo), np.float64).reshape(len(full), nt)
+    for j in range(nt):                     # (as plan_roads fills a road leading onto a bridge)
+        if held[0] and held[1]:
+            z[:, j] = fill_between(z[:, j], step)
+        for at_end in (False, True):
+            if held[int(at_end)]:
+                z[:, j] = fill_abutment(z[:, j], at_end, step)
     zs = np.stack([smooth_profile(z[:, j], step, sigma) for j in range(nt)], axis=1)
     return line, np.arange(k) * step, offs, zs[len(head):len(head) + k]
 
@@ -9506,7 +9526,7 @@ class _Planner:
                 with revisit.scope() as b:
                     st.append(b)
                     try:
-                        got = raceway_surface(self.frame, self.elev, xy, hw) or ()
+                        got = raceway_surface(self.frame, self.elev, xy, hw, onto=self._onto_bridge) or ()
                         with self.lock:
                             memo[key] = got
                             self._marks_at("_raceway_memo", key)
@@ -9538,6 +9558,12 @@ class _Planner:
                 while len(dmemo) > 64:
                     dmemo.popitem(last=False)
         return got
+
+    def _onto_bridge(self, pts):
+        """(n,) bool: which points (n, 2) are at a bridge's end (_abut_ends, from the cell of the first)."""
+        pts = np.asarray(pts, np.float64)[:, :2]
+        la, lo, _ = self.frame.enu_to_geodetic(pts[:1, 0], pts[:1, 1], 0.0)
+        return self._abut_ends(mapcells.cell_of(float(la[0]), float(lo[0])), pts)
 
     def _raceway_ground(self, e, n, base, layered=False, keys=None):
         """base at the points on a raceway (_on_kept) smoothed along it (raceway_ground; RACEWAY_SMOOTH_ON).

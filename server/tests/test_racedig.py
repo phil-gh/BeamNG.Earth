@@ -155,6 +155,38 @@ class WindowTest(unittest.TestCase):
         self.assertLess(float(got[0]), float(raw[0]) - 0.5)
 
 
+def _opening(la, lo):
+    """Level ground at 10 m east of x = 0, where a bridge ends; the elevation's opening where the bridge was taken out
+    reaching 6 m in under its abutment (down to 8.5 m at x = 0) and the road under it 6 m down west of x = -4."""
+    from test_roads import LON, M_LON
+    x = (np.asarray(lo, np.float64) - LON) * M_LON
+    return np.where(x < -4.0, 4.0, 10.0 - np.clip(6.0 - x, 0.0, 10.0) * 0.25 * (x < 6.0))
+
+
+class BridgeEndTest(unittest.TestCase):
+    """The Nordschleife's Döttinger Höhe: the track, level over its bridge, sagged 1.7 m at 13 % into both of its ends:
+    its surface smoothed across the elevation's opening and the road under the bridge, which nothing grades back up
+    on a raceway."""
+
+    def test_the_surface_meets_the_bridge_at_the_grounds_height(self):
+        import grading
+        from test_roads import FRAME
+        line = np.array([[0.0, 0.0], [200.0, 0.0]])
+        at_bridge = lambda pts: dnp_hypot(np.asarray(pts, np.float64)) <= grading.APPROACH_TOUCH_M
+        sagged = grading.raceway_surface(FRAME, _opening, line, 7.0)[3][:, 7]
+        zs = grading.raceway_surface(FRAME, _opening, line, 7.0, onto=at_bridge)[3][:, 7]
+        self.assertLess(float(sagged[0]), 8.5)
+        self.assertLess(float(np.max(np.abs(zs - 10.0))), 0.1)
+        # (a continuation running onto the bridge a few metres on: a short piece of the track between them)
+        zs = grading.raceway_surface(FRAME, _opening, line + [4.0, 0.0],
+                                     7.0, onto=at_bridge)[3][:, 7]
+        self.assertLess(float(np.max(np.abs(zs - 10.0))), 0.1)
+
+
+def dnp_hypot(p):
+    return np.hypot(p[:, 0], p[:, 1])
+
+
 def _banked(la, lo):
     """An oval's straight along x: a flat apron (y -9..-3), its banking 0.25 m per m up to the outside wall's foot at
     y = 9 (3 m up), the ground behind falling back 3 m over 6 m: a pit road from the infield (y < -9, flat) ending on
@@ -324,6 +356,9 @@ class _FakePlanner:
 
     def _marks_at(self, *a):
         pass
+
+    def _onto_bridge(self, pts):
+        return np.zeros(len(pts), bool)     # (no bridges on its map)
 
     def _raceway_cell(self, key):
         return self._P._raceway_cell(self, key)
